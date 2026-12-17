@@ -142,7 +142,7 @@ class PhotoMonitorService : Service() {
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = dp(26) }
+        ).apply { gravity = Gravity.BOTTOM or Gravity.END; x = dp(14); y = dp(26) }
         try {
             windowManager?.addView(panel, params)
             promptView = panel
