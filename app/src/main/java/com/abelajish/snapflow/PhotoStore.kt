@@ -6,12 +6,13 @@ import android.database.sqlite.SQLiteOpenHelper
 
 data class PhotoRecord(val id: Long, val uri: String, val name: String, val dateAdded: Long, val status: String, val approved: Boolean, val prompted: Boolean)
 
-class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", null, 2) {
+class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE photos (_id INTEGER PRIMARY KEY, uri TEXT NOT NULL UNIQUE, name TEXT NOT NULL, date_added INTEGER NOT NULL, status TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, prompted INTEGER NOT NULL DEFAULT 0)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) db.execSQL("ALTER TABLE photos ADD COLUMN prompted INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 2) db.execSQL("ALTER TABLE photos ADD COLUMN prompted INTEGER NOT NULL DEFAULT 1")
+        if (oldVersion < 3) db.execSQL("UPDATE photos SET prompted = 1")
     }
     fun addIfNew(photo: PhotoRecord): Boolean {
         val values = ContentValues().apply {

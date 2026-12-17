@@ -21,6 +21,8 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -116,11 +118,7 @@ class PhotoMonitorService : Service() {
         val later = Button(this).apply { text = "Later"; setOnClickListener { removePrompt(); showNextPendingPrompt() } }
         val review = Button(this).apply {
             text = "Review"
-            setOnClickListener {
-                val open = Intent(this@PhotoMonitorService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                startActivity(open)
-                removePrompt()
-            }
+            setOnClickListener { showExpandedManager() }
         }
         val approve = Button(this).apply {
             text = "Approve"
@@ -143,6 +141,92 @@ class PhotoMonitorService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.BOTTOM or Gravity.END; x = dp(14); y = dp(26) }
+        try {
+            windowManager?.addView(panel, params)
+            promptView = panel
+        } catch (_: Exception) { promptView = null }
+    }
+
+    private fun showExpandedManager() {
+        removePrompt()
+        val store = PhotoStore(this)
+        val pending = try { store.getAll().filter { !it.approved } } finally { store.close() }
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(28, 31, 38))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.rgb(80, 88, 102))
+            }
+        }
+        val title = TextView(this).apply {
+            text = "Photos waiting for approval (" + pending.size + ")"
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(8))
+        }
+        val selectAll = CheckBox(this).apply {
+            text = "Select all pending photos"
+            setTextColor(Color.WHITE)
+        }
+        val selected = mutableSetOf<Long>()
+        val checks = mutableMapOf<Long, CheckBox>()
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (pending.isEmpty()) {
+            list.addView(TextView(this).apply { text = "Your approval queue is empty."; setTextColor(Color.LTGRAY) })
+        } else {
+            pending.forEach { photo ->
+                val check = CheckBox(this).apply {
+                    text = photo.name
+                    setTextColor(Color.WHITE)
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) selected.add(photo.id) else selected.remove(photo.id)
+                    }
+                }
+                checks[photo.id] = check
+                list.addView(check)
+            }
+        }
+        selectAll.setOnCheckedChangeListener { _, checked -> checks.values.forEach { it.isChecked = checked } }
+        val scroll = ScrollView(this).apply {
+            addView(list)
+        }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        val close = Button(this).apply { text = "Close"; setOnClickListener { removePrompt(); showNextPendingPrompt() } }
+        val openApp = Button(this).apply {
+            text = "Open app"
+            setOnClickListener {
+                startActivity(Intent(this@PhotoMonitorService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                removePrompt()
+            }
+        }
+        val approve = Button(this).apply {
+            text = "Approve selected"
+            isEnabled = pending.isNotEmpty()
+            setOnClickListener {
+                if (selected.isNotEmpty()) PhotoStore(this@PhotoMonitorService).use { it.setApproved(selected) }
+                removePrompt()
+                showNextPendingPrompt()
+            }
+        }
+        actions.addView(close)
+        actions.addView(openApp)
+        actions.addView(approve)
+        panel.addView(title)
+        panel.addView(selectAll)
+        panel.addView(scroll, LinearLayout.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, dp(270)))
+        panel.addView(actions)
+        val params = WindowManager.LayoutParams(
+            minOf(dp(380), resources.displayMetrics.widthPixels - dp(20)),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.CENTER; y = dp(0) }
         try {
             windowManager?.addView(panel, params)
             promptView = panel
