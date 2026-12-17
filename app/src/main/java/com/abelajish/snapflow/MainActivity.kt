@@ -2,6 +2,7 @@ package com.abelajish.snapflow
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
@@ -10,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,13 +56,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun startMonitorService() {
+        if (hasPermission() && Settings.canDrawOverlays(this) &&
+            getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("monitoring", false)) {
+            ContextCompat.startForegroundService(this, Intent(this, PhotoMonitorService::class.java))
+        }
+    }
+
     private fun setMonitoring(enabled: Boolean) {
         getSharedPreferences("snapflow", Context.MODE_PRIVATE).edit().putBoolean("monitoring", enabled).apply()
         val wm = WorkManager.getInstance(this)
         if (enabled) {
             val request = PeriodicWorkRequestBuilder<PhotoScanWorker>(15, TimeUnit.MINUTES).build()
             wm.enqueueUniquePeriodicWork("snapflow-camera-scan", ExistingPeriodicWorkPolicy.UPDATE, request)
-        } else wm.cancelUniqueWork("snapflow-camera-scan")
+            if (Settings.canDrawOverlays(this)) startMonitorService()
+        } else {
+            wm.cancelUniqueWork("snapflow-camera-scan")
+            stopService(Intent(this, PhotoMonitorService::class.java))
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,9 +85,16 @@ class MainActivity : ComponentActivity() {
                     monitoringStart = prefs.getBoolean("monitoring", false),
                     autoStart = prefs.getBoolean("auto_approve", false),
                     permissionGranted = hasPermission(),
+                    overlayGranted = Settings.canDrawOverlays(this),
                     photos = photos.value,
                     onScan = { if (hasPermission()) refresh() },
-                    onMonitoring = { setMonitoring(it); if (it && hasPermission()) refresh() },
+                    onMonitoring = { enabled ->
+                        setMonitoring(enabled)
+                        if (enabled && !hasPermission()) { /* permission is requested by the screen */ }
+                        if (enabled && !Settings.canDrawOverlays(this)) {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                        }
+                    },
                     onAutoApprove = { prefs.edit().putBoolean("auto_approve", it).apply() },
                     onApprove = { ids ->
                         lifecycleScope.launch(Dispatchers.IO) {
@@ -82,10 +102,16 @@ class MainActivity : ComponentActivity() {
                             withContext(Dispatchers.Main) { refresh() }
                         }
                     },
-                    permissionRequest = { /* handled by screen launcher */ }
+                    onRequestOverlay = { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) }
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startMonitorService()
+        refresh()
     }
 
     override fun onStart() {
@@ -106,14 +132,16 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SnapFlowScreen(
-        monitoringStart: Boolean, autoStart: Boolean, permissionGranted: Boolean, photos: List<PhotoRecord>,
+        monitoringStart: Boolean, autoStart: Boolean, permissionGranted: Boolean, overlayGranted: Boolean, photos: List<PhotoRecord>,
         onScan: () -> Unit, onMonitoring: (Boolean) -> Unit, onAutoApprove: (Boolean) -> Unit,
-        onApprove: (Set<Long>) -> Unit, permissionRequest: () -> Unit
+        onApprove: (Set<Long>) -> Unit, onRequestOverlay: () -> Unit
     ) {
         val selected = remember { mutableStateListOf<Long>() }
         var monitoring by remember { mutableStateOf(monitoringStart) }
         var autoApprove by remember { mutableStateOf(autoStart) }
-        val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onScan() }
+        val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) { onScan(); if (monitoring) onMonitoring(true) }
+        }
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Spacer(Modifier.height(22.dp))
@@ -125,12 +153,15 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Camera photo monitor", style = MaterialTheme.typography.titleLarge)
                         Text("SnapFlow watches DCIM/Camera. It never takes photos or uploads them.")
-                        SettingRow("Monitor new camera photos", "15-minute background scan and live detection while SnapFlow is open.", monitoring) {
-                            monitoring = it; onMonitoring(it)
+                        SettingRow("Monitor new camera photos", "Background reconciliation and an optional floating prompt.", monitoring) {
+                            monitoring = it
+                            onMonitoring(it)
                             if (it && !permissionGranted) permissionLauncher.launch(imagePermission())
                         }
                         if (!permissionGranted) Button(onClick = { permissionLauncher.launch(imagePermission()) }) { Text("Allow photo access") }
-                        else Text("Photo access granted", color = MaterialTheme.colorScheme.primary)
+                        if (monitoring && !overlayGranted) Button(onClick = onRequestOverlay) { Text("Allow display over other apps") }
+                        if (permissionGranted) Text("Photo access granted", color = MaterialTheme.colorScheme.primary)
+                        if (overlayGranted) Text("Floating prompt permission granted", color = MaterialTheme.colorScheme.primary)
                         Button(onClick = onScan, modifier = Modifier.fillMaxWidth()) { Text("Scan camera folder now") }
                     }
                 }
@@ -142,7 +173,7 @@ class MainActivity : ComponentActivity() {
                         SettingRow("Auto-approve future photos", "Off by default. Approval does not mean album insertion.", autoApprove) {
                             autoApprove = it; onAutoApprove(it)
                         }
-                        Text("Select photos below and approve them into the local queue.")
+                        Text("Approve selected photos to keep them in the local queue.")
                     }
                 }
             }

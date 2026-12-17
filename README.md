@@ -3,10 +3,11 @@
 Native Android companion for Samsung Camera and the user's existing Google Photos installation.
 
 ## Implemented
-- MediaStore scan of images in DCIM/Camera.
-- Local SQLite registry with duplicate protection and persistent approval state.
-- Live MediaStore change detection while SnapFlow is open.
-- WorkManager reconciliation every 15 minutes while monitoring is enabled.
+- MediaStore scanning of images saved in DCIM/Camera.
+- Persistent SQLite registry with duplicate protection and approval state.
+- Live MediaStore change detection while the app is open.
+- Optional foreground monitoring service with an Android overlay prompt (requires the user to grant display-over-other-apps permission).
+- Persistent WorkManager reconciliation every 15 minutes while monitoring is enabled.
 - Manual scan, multi-select approval and opt-in auto-approval.
 - No photo upload and no replacement album.
 
