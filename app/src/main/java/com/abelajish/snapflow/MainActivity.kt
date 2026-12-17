@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -31,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -51,12 +54,17 @@ class MainActivity : ComponentActivity() {
         Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
-    private fun hasPermission() = ContextCompat.checkSelfPermission(this, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    private fun hasFullPhotoPermission() = ContextCompat.checkSelfPermission(this, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasPermission(): Boolean {
+        if (hasFullPhotoPermission()) return true
+        return Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+    }
 
     private fun refresh(scanMedia: Boolean = false) {
         lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) {
-                if (scanMedia && hasPermission() && !getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("monitoring", false)) PhotoScanner.scan(this@MainActivity)
+                if (scanMedia && hasPermission()) PhotoScanner.scan(this@MainActivity, promptNew = getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("monitoring", false))
                 photoStore.getAll()
             }
             photos.value = list
@@ -95,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     monitoringStart = prefs.getBoolean("monitoring", false),
                     autoStart = prefs.getBoolean("auto_approve", false),
                     permissionGranted = hasPermission(),
+                    fullPhotoAccess = hasFullPhotoPermission(),
                     overlayGranted = Settings.canDrawOverlays(this),
                     photos = photos.value,
                     onScan = { if (hasPermission()) refresh(scanMedia = true) },
@@ -106,13 +115,23 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onAutoApprove = { prefs.edit().putBoolean("auto_approve", it).apply() },
+                    onReject = { ids ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            photoStore.setRejected(ids)
+                            withContext(Dispatchers.Main) { refresh() }
+                        }
+                    },
                     onApprove = { ids ->
                         lifecycleScope.launch(Dispatchers.IO) {
                             photoStore.setApproved(ids)
                             withContext(Dispatchers.Main) { refresh() }
                         }
                     },
-                    onRequestOverlay = { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) }
+                    onRequestOverlay = { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) },
+                    onOpenGooglePhotos = {
+                        val launch = packageManager.getLaunchIntentForPackage("com.google.android.apps.photos")
+                        if (launch != null) startActivity(launch) else Toast.makeText(this, "Google Photos is not installed.", Toast.LENGTH_SHORT).show()
+                    }
                 )
             }
         }
@@ -142,15 +161,22 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SnapFlowScreen(
-        monitoringStart: Boolean, autoStart: Boolean, permissionGranted: Boolean, overlayGranted: Boolean, photos: List<PhotoRecord>,
+        monitoringStart: Boolean, autoStart: Boolean, permissionGranted: Boolean, fullPhotoAccess: Boolean, overlayGranted: Boolean, photos: List<PhotoRecord>,
         onScan: () -> Unit, onMonitoring: (Boolean) -> Unit, onAutoApprove: (Boolean) -> Unit,
-        onApprove: (Set<Long>) -> Unit, onRequestOverlay: () -> Unit
+        onApprove: (Set<Long>) -> Unit, onReject: (Set<Long>) -> Unit, onRequestOverlay: () -> Unit, onOpenGooglePhotos: () -> Unit
     ) {
         val selected = remember { mutableStateListOf<Long>() }
         var monitoring by remember { mutableStateOf(monitoringStart) }
         var autoApprove by remember { mutableStateOf(autoStart) }
+        var queueFilter by remember { mutableStateOf("Pending") }
+        val visiblePhotos = when (queueFilter) {
+            "Approved" -> photos.filter { it.approved }
+            "Rejected" -> photos.filter { it.rejected }
+            "All" -> photos
+            else -> photos.filter { !it.approved && !it.rejected }
+        }
         val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-            if (hasPermission()) { onScan(); if (monitoring) onMonitoring(true) }
+            if (hasPermission()) { onScan(); if (monitoring) startMonitorService() }
         }
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -168,12 +194,10 @@ class MainActivity : ComponentActivity() {
                             onMonitoring(it)
                             if (it && !permissionGranted) permissionLauncher.launch(imagePermissions())
                         }
-                        if (!permissionGranted) Button(onClick = { permissionLauncher.launch(imagePermissions()) }) { Text("Allow full photo access") }
-                        if (Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED && !permissionGranted) {
-                            Text("Limited photo access is active. Choose Allow all photos so SnapFlow can detect every new Camera capture.", color = MaterialTheme.colorScheme.error)
-                        }
+                        if (!fullPhotoAccess) Button(onClick = { permissionLauncher.launch(imagePermissions()) }) { Text(if (permissionGranted) "Change photo access" else "Allow photo access") }
                         if (monitoring && !overlayGranted) Button(onClick = onRequestOverlay) { Text("Allow display over other apps") }
-                        if (permissionGranted) Text("Photo access granted", color = MaterialTheme.colorScheme.primary)
+                        if (permissionGranted && fullPhotoAccess) Text("Full photo access granted", color = MaterialTheme.colorScheme.primary)
+                        if (permissionGranted && !fullPhotoAccess) Text("Limited photo access: SnapFlow can only detect photos you selected. Choose Allow all photos to monitor every Camera capture.", color = MaterialTheme.colorScheme.error)
                         if (overlayGranted) Text("Floating prompt permission granted", color = MaterialTheme.colorScheme.primary)
                         Button(onClick = onScan, modifier = Modifier.fillMaxWidth()) { Text("Scan camera folder now") }
                     }
@@ -186,7 +210,7 @@ class MainActivity : ComponentActivity() {
                         SettingRow("Auto-approve future photos", "Off by default. Approval does not mean album insertion.", autoApprove) {
                             autoApprove = it; onAutoApprove(it)
                         }
-                        Text("Approve selected photos to keep them in the local queue.")
+                        Text("Approval records your choice in SnapFlow. It does not add photos to Google Photos or verify cloud backup.")
                     }
                 }
             }
@@ -194,22 +218,38 @@ class MainActivity : ComponentActivity() {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Existing shared album", style = MaterialTheme.typography.titleLarge)
-                        Text("Not connected")
-                        Text("Google Photos has no supported public API for adding arbitrary existing library photos to an existing shared album. SnapFlow will not pretend this is complete.")
+                        Text("Manual Google Photos handoff", fontWeight = FontWeight.SemiBold)
+                        Text("Google Photos does not provide a supported public API for SnapFlow to add arbitrary existing camera photos to your existing shared album. You stay in control of the final step.")
+                        Text("Open Google Photos, select the photos you approved, tap Add to, then choose your shared album. Backup completion is not verified by SnapFlow.", style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = onOpenGooglePhotos, modifier = Modifier.fillMaxWidth()) { Text("Open Google Photos") }
                     }
                 }
             }
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Detected camera photos (" + photos.size + ")", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    if (selected.isNotEmpty()) Button(onClick = { onApprove(selected.toSet()); selected.clear() }) { Text("Approve " + selected.size) }
+                    Text("Photo queue (" + visiblePhotos.size + ")", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 }
-                if (photos.isNotEmpty()) Text("Select all pending", modifier = Modifier.clickable {
-                    selected.clear(); selected.addAll(photos.filter { !it.approved }.map { it.id })
-                })
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Pending", "Approved", "Rejected", "All").forEach { value ->
+                        FilterChip(selected = queueFilter == value, onClick = { queueFilter = value; selected.clear() }, label = { Text(value) })
+                    }
+                }
+                if (queueFilter == "Pending" && visiblePhotos.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            selected.clear(); selected.addAll(visiblePhotos.map { it.id })
+                        }) { Text("Select all") }
+                        if (selected.isNotEmpty()) {
+                            TextButton(onClick = { onApprove(selected.toSet()); selected.clear() }) { Text("Approve ${selected.size}") }
+                            TextButton(onClick = { onReject(selected.toSet()); selected.clear() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Reject ${selected.size}") }
+                        }
+                    }
+                }
             }
-            items(photos, key = { it.id }) { photo ->
-                Card(Modifier.fillMaxWidth().clickable {
+            if (visiblePhotos.isEmpty()) item { Text(if (queueFilter == "Pending") "No photos are waiting for approval." else "No photos in this section yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 18.dp)) }
+            items(visiblePhotos, key = { it.id }) { photo ->
+                val isPending = !photo.approved && !photo.rejected
+                Card(Modifier.fillMaxWidth().clickable(enabled = isPending) {
                     if (selected.contains(photo.id)) selected.remove(photo.id) else selected.add(photo.id)
                 }) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -221,9 +261,9 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(photo.name, fontWeight = FontWeight.SemiBold)
                             Text(DateFormat.getDateTimeInstance().format(Date(photo.dateAdded * 1000)), style = MaterialTheme.typography.bodySmall)
-                            Text(photo.status, color = if (photo.approved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall)
+                            Text(photo.status, color = when { photo.rejected -> MaterialTheme.colorScheme.error; photo.approved -> MaterialTheme.colorScheme.primary; else -> MaterialTheme.colorScheme.secondary }, style = MaterialTheme.typography.bodySmall)
                         }
-                        Checkbox(checked = selected.contains(photo.id), onCheckedChange = { checked ->
+                        if (isPending) Checkbox(checked = selected.contains(photo.id), onCheckedChange = { checked ->
                             if (checked) { if (!selected.contains(photo.id)) selected.add(photo.id) } else selected.remove(photo.id)
                         })
                     }
