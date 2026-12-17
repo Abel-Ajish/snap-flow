@@ -1,118 +1,194 @@
 package com.abelajish.snapflow
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val photoStore by lazy { PhotoStore(this) }
+    private val photos = mutableStateOf<List<PhotoRecord>>(emptyList())
+    private var observer: ContentObserver? = null
+    private fun imagePermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    private fun hasPermission() = ContextCompat.checkSelfPermission(this, imagePermission()) == PackageManager.PERMISSION_GRANTED
+
+    private fun refresh() {
+        lifecycleScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                if (hasPermission()) PhotoScanner.scan(this@MainActivity)
+                photoStore.getAll()
+            }
+            photos.value = list
+        }
+    }
+
+    private fun setMonitoring(enabled: Boolean) {
+        getSharedPreferences("snapflow", Context.MODE_PRIVATE).edit().putBoolean("monitoring", enabled).apply()
+        val wm = WorkManager.getInstance(this)
+        if (enabled) {
+            val request = PeriodicWorkRequestBuilder<PhotoScanWorker>(15, TimeUnit.MINUTES).build()
+            wm.enqueueUniquePeriodicWork("snapflow-camera-scan", ExistingPeriodicWorkPolicy.UPDATE, request)
+        } else wm.cancelUniqueWork("snapflow-camera-scan")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("snapflow", Context.MODE_PRIVATE)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { SnapFlowHome() }
+                SnapFlowScreen(
+                    monitoringStart = prefs.getBoolean("monitoring", false),
+                    autoStart = prefs.getBoolean("auto_approve", false),
+                    permissionGranted = hasPermission(),
+                    photos = photos.value,
+                    onScan = { if (hasPermission()) refresh() },
+                    onMonitoring = { setMonitoring(it); if (it && hasPermission()) refresh() },
+                    onAutoApprove = { prefs.edit().putBoolean("auto_approve", it).apply() },
+                    onApprove = { ids ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            photoStore.setApproved(ids)
+                            withContext(Dispatchers.Main) { refresh() }
+                        }
+                    },
+                    permissionRequest = { /* handled by screen launcher */ }
+                )
             }
         }
     }
-}
 
-@Composable
-private fun SnapFlowHome() {
-    var monitoring by rememberSaveable { mutableStateOf(false) }
-    var autoApprove by rememberSaveable { mutableStateOf(false) }
+    override fun onStart() {
+        super.onStart()
+        if (hasPermission()) {
+            refresh()
+            observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean, uri: Uri?) { refresh() }
+            }.also { contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, it) }
+        }
+    }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    override fun onStop() {
+        observer?.let { contentResolver.unregisterContentObserver(it) }
+        observer = null
+        super.onStop()
+    }
+
+    @Composable
+    private fun SnapFlowScreen(
+        monitoringStart: Boolean, autoStart: Boolean, permissionGranted: Boolean, photos: List<PhotoRecord>,
+        onScan: () -> Unit, onMonitoring: (Boolean) -> Unit, onAutoApprove: (Boolean) -> Unit,
+        onApprove: (Set<Long>) -> Unit, permissionRequest: () -> Unit
     ) {
-        item {
-            Spacer(Modifier.height(18.dp))
-            Text("SnapFlow", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            Text("Your camera. Your Google Photos. Your approval.", style = MaterialTheme.typography.bodyMedium)
-        }
-        item {
-            Card {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Works with Samsung Camera", fontWeight = FontWeight.SemiBold)
-                    Text("SnapFlow is designed to watch for photos saved by your existing camera. Google Photos remains the only backup uploader.")
+        val selected = remember { mutableStateListOf<Long>() }
+        var monitoring by remember { mutableStateOf(monitoringStart) }
+        var autoApprove by remember { mutableStateOf(autoStart) }
+        val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onScan() }
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Spacer(Modifier.height(22.dp))
+                Text("SnapFlow", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                Text("Your Samsung Camera. Your Google Photos. Your approval.")
+            }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Camera photo monitor", style = MaterialTheme.typography.titleLarge)
+                        Text("SnapFlow watches DCIM/Camera. It never takes photos or uploads them.")
+                        SettingRow("Monitor new camera photos", "15-minute background scan and live detection while SnapFlow is open.", monitoring) {
+                            monitoring = it; onMonitoring(it)
+                            if (it && !permissionGranted) permissionLauncher.launch(imagePermission())
+                        }
+                        if (!permissionGranted) Button(onClick = { permissionLauncher.launch(imagePermission()) }) { Text("Allow photo access") }
+                        else Text("Photo access granted", color = MaterialTheme.colorScheme.primary)
+                        Button(onClick = onScan, modifier = Modifier.fillMaxWidth()) { Text("Scan camera folder now") }
+                    }
                 }
             }
-        }
-        item {
-            Card {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Photo monitoring", style = MaterialTheme.typography.titleLarge)
-                    SettingRow("Detect new camera photos", "Watch the DCIM/Camera folder", monitoring) { monitoring = it }
-                    Text("Prototype setting only — MediaStore monitoring is not connected yet.", style = MaterialTheme.typography.bodySmall)
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Approval preferences", style = MaterialTheme.typography.titleLarge)
+                        SettingRow("Auto-approve future photos", "Off by default. Approval does not mean album insertion.", autoApprove) {
+                            autoApprove = it; onAutoApprove(it)
+                        }
+                        Text("Select photos below and approve them into the local queue.")
+                    }
                 }
             }
-        }
-        item {
-            Card {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Approval", style = MaterialTheme.typography.titleLarge)
-                    SettingRow("Auto-approve new photos", "Off by default; you stay in control", autoApprove) { autoApprove = it }
-                    Text("Approved photos will enter the queue for your existing shared album.")
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Existing shared album", style = MaterialTheme.typography.titleLarge)
+                        Text("Not connected")
+                        Text("Google Photos has no supported public API for adding arbitrary existing library photos to an existing shared album. SnapFlow will not pretend this is complete.")
+                    }
                 }
             }
-        }
-        item {
-            Card {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Destination album", style = MaterialTheme.typography.titleLarge)
-                    Text("Not configured")
-                    Text("Album selection will be enabled after the integration proof of concept succeeds.", style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = {}, enabled = false) { Text("Choose existing album") }
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Detected camera photos (" + photos.size + ")", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    if (selected.isNotEmpty()) Button(onClick = { onApprove(selected.toSet()); selected.clear() }) { Text("Approve " + selected.size) }
+                }
+                if (photos.isNotEmpty()) Text("Select all pending", modifier = Modifier.clickable {
+                    selected.clear(); selected.addAll(photos.filter { !it.approved }.map { it.id })
+                })
+            }
+            items(photos, key = { it.id }) { photo ->
+                Card(Modifier.fillMaxWidth().clickable {
+                    if (selected.contains(photo.id)) selected.remove(photo.id) else selected.add(photo.id)
+                }) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(photo.name, fontWeight = FontWeight.SemiBold)
+                        Text(DateFormat.getDateTimeInstance().format(Date(photo.dateAdded * 1000)))
+                        Text(photo.status, color = if (photo.approved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
+                        Text(if (selected.contains(photo.id)) "Selected" else if (photo.approved) "Approved" else "Tap to select")
+                    }
                 }
             }
-        }
-        item {
-            Card {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Recent activity", style = MaterialTheme.typography.titleLarge)
-                    Text("No photos detected yet.")
-                    Text("First milestone: detect Samsung Camera captures without changing your camera workflow.", style = MaterialTheme.typography.bodySmall)
-                }
+            item {
+                Spacer(Modifier.height(24.dp))
+                Text("Backup status is not inferred. Google Photos remains responsible for backup; SnapFlow cannot verify per-photo cloud completion through a public API.")
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(28.dp))
         }
     }
-}
 
-@Composable
-private fun SettingRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+    @Composable
+    private fun SettingRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.Medium); Text(subtitle, style = MaterialTheme.typography.bodySmall) }
+            Switch(checked = checked, onCheckedChange = onChange)
         }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
