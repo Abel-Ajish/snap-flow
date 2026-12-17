@@ -74,6 +74,9 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("snapflow", Context.MODE_PRIVATE).edit().putBoolean("monitoring", enabled).apply()
         val wm = WorkManager.getInstance(this)
         if (enabled) {
+            val startedAt = System.currentTimeMillis() / 1000L
+            getSharedPreferences("snapflow", Context.MODE_PRIVATE).edit().putLong("monitor_started_at", startedAt).apply()
+            PhotoStore(this).use { it.pruneBefore(startedAt) }
             val request = PeriodicWorkRequestBuilder<PhotoScanWorker>(15, TimeUnit.MINUTES).build()
             wm.enqueueUniquePeriodicWork("snapflow-camera-scan", ExistingPeriodicWorkPolicy.UPDATE, request)
             if (Settings.canDrawOverlays(this)) startMonitorService()
@@ -124,8 +127,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (hasPermission()) {
-            val monitoring = getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("monitoring", false)
-            refresh(scanMedia = !monitoring)
+            refresh()
             observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean, uri: Uri?) { refresh() }
             }.also { contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, it) }

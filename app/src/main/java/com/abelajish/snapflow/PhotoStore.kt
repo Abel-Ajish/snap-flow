@@ -14,6 +14,9 @@ class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", nu
         if (oldVersion < 2) db.execSQL("ALTER TABLE photos ADD COLUMN prompted INTEGER NOT NULL DEFAULT 1")
         if (oldVersion < 3) db.execSQL("UPDATE photos SET prompted = 1")
     }
+    fun pruneBefore(timestamp: Long) {
+        writableDatabase.delete("photos", "date_added < ?", arrayOf(timestamp.toString()))
+    }
     fun addIfNew(photo: PhotoRecord): Boolean {
         val values = ContentValues().apply {
             put("_id", photo.id); put("uri", photo.uri); put("name", photo.name)

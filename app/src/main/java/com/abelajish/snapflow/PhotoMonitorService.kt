@@ -19,6 +19,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
@@ -83,67 +84,37 @@ class PhotoMonitorService : Service() {
         val next = try { store.getAll().firstOrNull { !it.approved && !it.prompted } } finally { store.close() }
         if (next != null) {
             PhotoStore(this).use { it.markPrompted(next.id) }
-            showPrompt(next)
         }
+        showFloatingButton()
     }
 
-    private fun showPrompt(photo: PhotoRecord) {
+    private fun showFloatingButton() {
         if (!Settings.canDrawOverlays(this)) return
         removePrompt()
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(12))
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(28, 31, 38))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.rgb(80, 88, 102))
-            }
-        }
-        val heading = TextView(this).apply {
-            text = "Approve this photo for your shared-album queue?"
-            setTextColor(Color.WHITE)
-            textSize = 15f
+        val bubble = Button(this).apply {
+            text = "SF"
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-        }
-        val fileName = TextView(this).apply {
-            text = photo.name
-            setTextColor(Color.LTGRAY)
-            textSize = 12f
-            maxLines = 1
-            setPadding(0, dp(5), 0, dp(10))
-        }
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        val later = Button(this).apply { text = "Later"; setOnClickListener { removePrompt(); showNextPendingPrompt() } }
-        val review = Button(this).apply {
-            text = "Review"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(35, 112, 220))
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), Color.WHITE)
+            }
+            contentDescription = "Open SnapFlow photo approvals"
             setOnClickListener { showExpandedManager() }
         }
-        val approve = Button(this).apply {
-            text = "Approve"
-            setOnClickListener {
-                PhotoStore(this@PhotoMonitorService).use { it.setApproved(listOf(photo.id)) }
-                removePrompt()
-                showNextPendingPrompt()
-            }
-        }
-        actions.addView(later)
-        actions.addView(review)
-        actions.addView(approve)
-        panel.addView(heading)
-        panel.addView(fileName)
-        panel.addView(actions)
         val params = WindowManager.LayoutParams(
-            minOf(dp(360), resources.displayMetrics.widthPixels - dp(20)),
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(54), dp(54),
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.BOTTOM or Gravity.END; x = dp(14); y = dp(26) }
+        ).apply { gravity = Gravity.BOTTOM or Gravity.END; x = dp(14); y = dp(90) }
         try {
-            windowManager?.addView(panel, params)
-            promptView = panel
+            windowManager?.addView(bubble, params)
+            promptView = bubble
         } catch (_: Exception) { promptView = null }
     }
 
@@ -196,7 +167,7 @@ class PhotoMonitorService : Service() {
             addView(list)
         }
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-        val close = Button(this).apply { text = "Close"; setOnClickListener { removePrompt(); showNextPendingPrompt() } }
+        val close = Button(this).apply { text = "Close"; setOnClickListener { removePrompt(); showFloatingButton() } }
         val openApp = Button(this).apply {
             text = "Open app"
             setOnClickListener {
@@ -210,7 +181,7 @@ class PhotoMonitorService : Service() {
             setOnClickListener {
                 if (selected.isNotEmpty()) PhotoStore(this@PhotoMonitorService).use { it.setApproved(selected) }
                 removePrompt()
-                showNextPendingPrompt()
+                showFloatingButton()
             }
         }
         actions.addView(close)
@@ -220,11 +191,18 @@ class PhotoMonitorService : Service() {
         panel.addView(selectAll)
         panel.addView(scroll, LinearLayout.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, dp(270)))
         panel.addView(actions)
+        panel.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE) {
+                removePrompt()
+                showFloatingButton()
+                true
+            } else false
+        }
         val params = WindowManager.LayoutParams(
             minOf(dp(380), resources.displayMetrics.widthPixels - dp(20)),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER; y = dp(0) }
         try {
