@@ -4,15 +4,16 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-data class PhotoRecord(val id: Long, val uri: String, val name: String, val dateAdded: Long, val status: String, val approved: Boolean, val prompted: Boolean)
+data class PhotoRecord(val id: Long, val uri: String, val name: String, val dateAdded: Long, val status: String, val approved: Boolean, val prompted: Boolean, val rejected: Boolean = false)
 
-class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", null, 3) {
+class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE photos (_id INTEGER PRIMARY KEY, uri TEXT NOT NULL UNIQUE, name TEXT NOT NULL, date_added INTEGER NOT NULL, status TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, prompted INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE photos (_id INTEGER PRIMARY KEY, uri TEXT NOT NULL UNIQUE, name TEXT NOT NULL, date_added INTEGER NOT NULL, status TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, prompted INTEGER NOT NULL DEFAULT 0, rejected INTEGER NOT NULL DEFAULT 0)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE photos ADD COLUMN prompted INTEGER NOT NULL DEFAULT 1")
         if (oldVersion < 3) db.execSQL("UPDATE photos SET prompted = 1")
+        if (oldVersion < 4) db.execSQL("ALTER TABLE photos ADD COLUMN rejected INTEGER NOT NULL DEFAULT 0")
     }
     fun pruneBefore(timestamp: Long) {
         writableDatabase.delete("photos", "date_added < ?", arrayOf(timestamp.toString()))
@@ -36,14 +37,25 @@ class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", nu
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
+    fun setRejected(ids: Collection<Long>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            ids.forEach { id ->
+                val values = ContentValues().apply { put("rejected", 1); put("prompted", 1); put("status", "REJECTED — not added to approval queue") }
+                db.update("photos", values, "_id = ?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
     fun markPrompted(id: Long) {
         val values = ContentValues().apply { put("prompted", 1) }
         writableDatabase.update("photos", values, "_id = ?", arrayOf(id.toString()))
     }
     fun getAll(): List<PhotoRecord> {
         val result = mutableListOf<PhotoRecord>()
-        readableDatabase.query("photos", arrayOf("_id","uri","name","date_added","status","approved","prompted"), null,null,null,null,"date_added DESC").use { c ->
-            while (c.moveToNext()) result += PhotoRecord(c.getLong(0),c.getString(1),c.getString(2),c.getLong(3),c.getString(4),c.getInt(5)==1,c.getInt(6)==1)
+        readableDatabase.query("photos", arrayOf("_id","uri","name","date_added","status","approved","prompted","rejected"), null,null,null,null,"date_added DESC").use { c ->
+            while (c.moveToNext()) result += PhotoRecord(c.getLong(0),c.getString(1),c.getString(2),c.getLong(3),c.getString(4),c.getInt(5)==1,c.getInt(6)==1,c.getInt(7)==1)
         }
         return result
     }
