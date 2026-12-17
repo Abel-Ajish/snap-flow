@@ -5,7 +5,7 @@ import android.os.Build
 import android.provider.MediaStore
 
 object PhotoScanner {
-    fun scan(context: Context): List<PhotoRecord> {
+    fun scan(context: Context, promptNew: Boolean = false): List<PhotoRecord> {
         val store = PhotoStore(context)
         val auto = context.getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("auto_approve", false)
         val columns = mutableListOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_ADDED)
@@ -20,7 +20,7 @@ object PhotoScanner {
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                val photo = PhotoRecord(id, uri.toString(), c.getString(nameCol) ?: "Camera photo", c.getLong(dateCol), if (auto) "APPROVED — awaiting album integration" else "PENDING APPROVAL", auto, false)
+                val photo = PhotoRecord(id, uri.toString(), c.getString(nameCol) ?: "Camera photo", c.getLong(dateCol), if (auto) "APPROVED — awaiting album integration" else "PENDING APPROVAL", auto, !promptNew)
                 if (store.addIfNew(photo)) newlyAdded += photo
             }
         }

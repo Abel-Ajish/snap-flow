@@ -66,7 +66,7 @@ class PhotoMonitorService : Service() {
     private fun scanAndPrompt() {
         if (!Settings.canDrawOverlays(this)) return
         try {
-            PhotoScanner.scan(this)
+            PhotoScanner.scan(this, promptNew = true)
             showNextPendingPrompt()
         } catch (_: SecurityException) {
             stopSelf()
@@ -137,7 +137,7 @@ class PhotoMonitorService : Service() {
         panel.addView(fileName)
         panel.addView(actions)
         val params = WindowManager.LayoutParams(
-            min(dp(360), resources.displayMetrics.widthPixels - dp(20)),
+            minOf(dp(360), resources.displayMetrics.widthPixels - dp(20)),
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,

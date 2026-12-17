@@ -46,10 +46,10 @@ class MainActivity : ComponentActivity() {
     private fun imagePermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
     private fun hasPermission() = ContextCompat.checkSelfPermission(this, imagePermission()) == PackageManager.PERMISSION_GRANTED
 
-    private fun refresh() {
+    private fun refresh(scanMedia: Boolean = false) {
         lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) {
-                if (hasPermission()) PhotoScanner.scan(this@MainActivity)
+                if (scanMedia && hasPermission() && !getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("monitoring", false)) PhotoScanner.scan(this@MainActivity)
                 photoStore.getAll()
             }
             photos.value = list
@@ -87,11 +87,11 @@ class MainActivity : ComponentActivity() {
                     permissionGranted = hasPermission(),
                     overlayGranted = Settings.canDrawOverlays(this),
                     photos = photos.value,
-                    onScan = { if (hasPermission()) refresh() },
+                    onScan = { if (hasPermission()) refresh(scanMedia = true) },
                     onMonitoring = { enabled ->
                         setMonitoring(enabled)
                         if (enabled && !hasPermission()) { /* permission is requested by the screen */ }
-                        if (enabled && !Settings.canDrawOverlays(this)) {
+                        if (enabled && hasPermission() && !Settings.canDrawOverlays(this)) {
                             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
                         }
                     },
@@ -117,7 +117,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (hasPermission()) {
-            refresh()
+            val monitoring = getSharedPreferences("snapflow", Context.MODE_PRIVATE).getBoolean("monitoring", false)
+            refresh(scanMedia = !monitoring)
             observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean, uri: Uri?) { refresh() }
             }.also { contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, it) }
