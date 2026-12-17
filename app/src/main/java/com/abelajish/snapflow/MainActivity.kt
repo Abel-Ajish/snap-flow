@@ -166,7 +166,10 @@ class MainActivity : ComponentActivity() {
                             onMonitoring(it)
                             if (it && !permissionGranted) permissionLauncher.launch(imagePermissions())
                         }
-                        if (!permissionGranted) Button(onClick = { permissionLauncher.launch(imagePermission()) }) { Text("Allow photo access") }
+                        if (!permissionGranted) Button(onClick = { permissionLauncher.launch(imagePermissions()) }) { Text("Allow full photo access") }
+                        if (Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED && !permissionGranted) {
+                            Text("Limited photo access is active. Choose Allow all photos so SnapFlow can detect every new Camera capture.", color = MaterialTheme.colorScheme.error)
+                        }
                         if (monitoring && !overlayGranted) Button(onClick = onRequestOverlay) { Text("Allow display over other apps") }
                         if (permissionGranted) Text("Photo access granted", color = MaterialTheme.colorScheme.primary)
                         if (overlayGranted) Text("Floating prompt permission granted", color = MaterialTheme.colorScheme.primary)
