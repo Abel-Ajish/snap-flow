@@ -17,7 +17,7 @@ class PhotoStore(context: Context) : SQLiteOpenHelper(context, "snapflow.db", nu
         val values = ContentValues().apply {
             put("_id", photo.id); put("uri", photo.uri); put("name", photo.name)
             put("date_added", photo.dateAdded); put("status", photo.status)
-            put("approved", if (photo.approved) 1 else 0); put("prompted", 0)
+            put("approved", if (photo.approved) 1 else 0); put("prompted", if (photo.prompted) 1 else 0)
         }
         return writableDatabase.insertWithOnConflict("photos", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }

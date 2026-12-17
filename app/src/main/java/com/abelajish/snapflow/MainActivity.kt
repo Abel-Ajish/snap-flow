@@ -17,6 +17,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,8 +46,12 @@ class MainActivity : ComponentActivity() {
     private val photoStore by lazy { PhotoStore(this) }
     private val photos = mutableStateOf<List<PhotoRecord>>(emptyList())
     private var observer: ContentObserver? = null
-    private fun imagePermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-    private fun hasPermission() = ContextCompat.checkSelfPermission(this, imagePermission()) == PackageManager.PERMISSION_GRANTED
+    private fun imagePermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    private fun hasPermission() = ContextCompat.checkSelfPermission(this, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     private fun refresh(scanMedia: Boolean = false) {
         lifecycleScope.launch {
@@ -80,7 +87,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("snapflow", Context.MODE_PRIVATE)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
+            MaterialTheme(colorScheme = darkColorScheme()) {
                 SnapFlowScreen(
                     monitoringStart = prefs.getBoolean("monitoring", false),
                     autoStart = prefs.getBoolean("auto_approve", false),
@@ -140,8 +147,8 @@ class MainActivity : ComponentActivity() {
         val selected = remember { mutableStateListOf<Long>() }
         var monitoring by remember { mutableStateOf(monitoringStart) }
         var autoApprove by remember { mutableStateOf(autoStart) }
-        val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) { onScan(); if (monitoring) onMonitoring(true) }
+        val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (hasPermission()) { onScan(); if (monitoring) onMonitoring(true) }
         }
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -157,7 +164,7 @@ class MainActivity : ComponentActivity() {
                         SettingRow("Monitor new camera photos", "Background reconciliation and an optional floating prompt.", monitoring) {
                             monitoring = it
                             onMonitoring(it)
-                            if (it && !permissionGranted) permissionLauncher.launch(imagePermission())
+                            if (it && !permissionGranted) permissionLauncher.launch(imagePermissions())
                         }
                         if (!permissionGranted) Button(onClick = { permissionLauncher.launch(imagePermission()) }) { Text("Allow photo access") }
                         if (monitoring && !overlayGranted) Button(onClick = onRequestOverlay) { Text("Allow display over other apps") }
@@ -200,11 +207,20 @@ class MainActivity : ComponentActivity() {
                 Card(Modifier.fillMaxWidth().clickable {
                     if (selected.contains(photo.id)) selected.remove(photo.id) else selected.add(photo.id)
                 }) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(photo.name, fontWeight = FontWeight.SemiBold)
-                        Text(DateFormat.getDateTimeInstance().format(Date(photo.dateAdded * 1000)))
-                        Text(photo.status, color = if (photo.approved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
-                        Text(if (selected.contains(photo.id)) "Selected" else if (photo.approved) "Approved" else "Tap to select")
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AsyncImage(
+                            model = photo.uri,
+                            contentDescription = photo.name,
+                            modifier = Modifier.size(68.dp).clip(RoundedCornerShape(12.dp))
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(photo.name, fontWeight = FontWeight.SemiBold)
+                            Text(DateFormat.getDateTimeInstance().format(Date(photo.dateAdded * 1000)), style = MaterialTheme.typography.bodySmall)
+                            Text(photo.status, color = if (photo.approved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Checkbox(checked = selected.contains(photo.id), onCheckedChange = { checked ->
+                            if (checked) { if (!selected.contains(photo.id)) selected.add(photo.id) } else selected.remove(photo.id)
+                        })
                     }
                 }
             }

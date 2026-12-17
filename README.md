@@ -8,6 +8,8 @@ Native Android companion for Samsung Camera and the user's existing Google Photo
 - Live MediaStore change detection while the app is open.
 - Optional foreground monitoring service with an Android overlay prompt (requires the user to grant display-over-other-apps permission).
 - Persistent WorkManager reconciliation every 15 minutes while monitoring is enabled.
+- Optional foreground monitoring service and floating approval prompt, with reboot restoration when the required permissions remain granted.
+- Camera photo thumbnails and Android 14+ full-versus-limited media access guidance.
 - Manual scan, multi-select approval and opt-in auto-approval.
 - No photo upload and no replacement album.
 
